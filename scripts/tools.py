@@ -281,9 +281,9 @@ def enhance_images(req: EnhanceRequest) -> EnhanceResult:
 # MCP server (imported lazily so tests don't need the mcp package)
 # --------------------------------------------------------------------------- #
 def build_server():
-    from mcp.server.mcpserver import MCPServer
+    from mcp.server.fastmcp  import FastMCP
 
-    mcp = MCPServer("reef-agent")
+    mcp = FastMCP("reef-agent")
 
     @mcp.tool()
     def profile(data_yaml: str, split: str = "train", rare_frac: float = 0.10) -> dict:
