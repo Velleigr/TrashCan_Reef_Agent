@@ -176,7 +176,7 @@ async def load_mcp_tools(server="tools.py"):
     import sys
     from langchain_mcp_adapters.client import MultiServerMCPClient
     client = MultiServerMCPClient(
-        {"reef": {"command": "sys.executable", "args": [server], "transport": "stdio"}})
+        {"reef": {"command": sys.executable, "args": [server], "transport": "stdio"}})
     return {t.name: t for t in await client.get_tools()}
 
 
