@@ -173,9 +173,10 @@ async def call_tool(tools, name, **kwargs):
 
 async def load_mcp_tools(server="tools.py"):
     """Spawn the MCP server over stdio and return {tool_name: tool}."""
+    import sys
     from langchain_mcp_adapters.client import MultiServerMCPClient
     client = MultiServerMCPClient(
-        {"reef": {"command": "python", "args": [server], "transport": "stdio"}})
+        {"reef": {"command": "sys.executable", "args": [server], "transport": "stdio"}})
     return {t.name: t for t in await client.get_tools()}
 
 
