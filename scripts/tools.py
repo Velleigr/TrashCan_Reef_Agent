@@ -9,14 +9,36 @@ Run the tests:    pytest test_tools.py -v
 """
 from __future__ import annotations
 
+import contextlib
+import os
+import sys
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
 
+
+@contextlib.contextmanager
+def _quiet_stdout():
+    """Send stdout to stderr for the duration of a block.
+
+    The MCP stdio transport uses stdout for JSON-RPC. Ultralytics prints its
+    training logs to stdout, which would corrupt the protocol — so we point
+    fd 1 at fd 2 while the library runs, then restore it.
+    """
+    sys.stdout.flush()
+    saved = os.dup(1)
+    try:
+        os.dup2(2, 1)
+        yield
+    finally:
+        sys.stdout.flush()
+        os.dup2(saved, 1)
+        os.close(saved)
+
 ALLOWED_MODELS = {
     "yolo11n.pt", "yolo11s.pt", "yolo11m.pt",
-    "yolov12n.pt", "yolov12s.pt", "yolov12m.pt",
+    "yolov8n.pt", "yolov8s.pt", "yolov8m.pt",
 }
 IMG_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp"}
 
@@ -189,10 +211,12 @@ def profile_data(req: ProfileRequest) -> ProfileResult:
 
 def _real_train(req: TrainRequest) -> dict:
     from ultralytics import YOLO
-    model = YOLO(req.model)
-    res = model.train(data=req.data_yaml, epochs=req.epochs, imgsz=req.imgsz,
-                      batch=req.batch, name=req.run_name, deterministic=True, plots=True)
-    val = model.val(data=req.data_yaml, split="val")
+    with _quiet_stdout():  # keep training logs off the MCP stdout channel
+        model = YOLO(req.model)
+        res = model.train(data=req.data_yaml, epochs=req.epochs, imgsz=req.imgsz,
+                          batch=req.batch, name=req.run_name, deterministic=True,
+                          plots=True, verbose=False)
+        val = model.val(data=req.data_yaml, split="val", verbose=False)
     run_dir = Path(res.save_dir)
     return {
         "run_dir": str(run_dir),
@@ -205,8 +229,9 @@ def _real_train(req: TrainRequest) -> dict:
 
 def _real_eval(req: EvalRequest) -> dict:
     from ultralytics import YOLO
-    model = YOLO(req.weights)
-    m = model.val(data=req.data_yaml, split=req.split)
+    with _quiet_stdout():
+        model = YOLO(req.weights)
+        m = model.val(data=req.data_yaml, split=req.split, verbose=False)
     names = m.names.values() if hasattr(m, "names") else []
     per_class = {n: float(v) for n, v in zip(names, getattr(m.box, "maps", []))}
     return {"split": req.split, "map50": float(m.box.map50),
@@ -218,19 +243,20 @@ def _real_infer(req: HardExampleRequest) -> list[dict]:
     from ultralytics import YOLO
     data = _load_yaml(req.data_yaml)
     img_dir, _ = _split_dirs(data, req.split)
-    model = YOLO(req.weights)
     stats = []
-    for p in sorted(img_dir.iterdir()):
-        if p.suffix.lower() not in IMG_SUFFIXES:
-            continue
-        r = model.predict(str(p), verbose=False)[0]
-        confs = r.boxes.conf.tolist() if r.boxes is not None else []
-        if not confs:
-            stats.append({"image": str(p), "score": 1.0, "reason": "no detections"})
-        else:
-            mean_c = sum(confs) / len(confs)
-            stats.append({"image": str(p), "score": round(1 - mean_c, 4),
-                          "reason": f"mean confidence {mean_c:.2f}"})
+    with _quiet_stdout():
+        model = YOLO(req.weights)
+        for p in sorted(img_dir.iterdir()):
+            if p.suffix.lower() not in IMG_SUFFIXES:
+                continue
+            r = model.predict(str(p), verbose=False)[0]
+            confs = r.boxes.conf.tolist() if r.boxes is not None else []
+            if not confs:
+                stats.append({"image": str(p), "score": 1.0, "reason": "no detections"})
+            else:
+                mean_c = sum(confs) / len(confs)
+                stats.append({"image": str(p), "score": round(1 - mean_c, 4),
+                              "reason": f"mean confidence {mean_c:.2f}"})
     return stats
 
 
@@ -281,7 +307,7 @@ def enhance_images(req: EnhanceRequest) -> EnhanceResult:
 # MCP server (imported lazily so tests don't need the mcp package)
 # --------------------------------------------------------------------------- #
 def build_server():
-    from mcp.server.fastmcp  import FastMCP
+    from mcp.server.fastmcp import FastMCP
 
     mcp = FastMCP("reef-agent")
 
